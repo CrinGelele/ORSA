@@ -1,38 +1,42 @@
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.viewsets import ModelViewSet
-from rest_framework.decorators import action
-from rest_framework.response import Response
 
-from core.models.models import ProjectImage, ProjectResult
 from core.api.serializers.image import ProjectImageSerializer
-from core.api.serializers.result import ProjectResultSerializer
-from core.services.ml_service import predict_redshift, calculate_distance
+from core.models.models import ProjectImage
+from core.project_permissions import READABLE_ROLES, can_manage_project
 
 
 class ProjectImageViewSet(ModelViewSet):
-    queryset = ProjectImage.objects.all()
+    queryset = ProjectImage.objects.select_related("filter", "project")
     serializer_class = ProjectImageSerializer
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
 
-    @action(detail=True, methods=["post"])
-    def predict(self, request, pk=None):
-        image = self.get_object()
+    def get_queryset(self):
+        qs = ProjectImage.objects.filter(
+            project__userproject__user=self.request.user,
+            project__userproject__role__in=READABLE_ROLES,
+        ).select_related("filter", "project")
+        project_id = self.request.query_params.get("project")
+        if project_id:
+            qs = qs.filter(project_id=project_id)
+        return qs.order_by("uploaded_at")
 
-        result = ProjectResult.objects.create(
-            image=image,
-            status="processing"
-        )
+    def _require_manage(self, project):
+        if not can_manage_project(self.request.user, project):
+            raise PermissionDenied("Недостаточно прав для изменения снимков.")
 
-        try:
-            data = predict_redshift(image.image.path)
-            distance = calculate_distance(data["redshift"])
+    def perform_create(self, serializer):
+        project = serializer.validated_data["project"]
+        self._require_manage(project)
+        serializer.save()
 
-            result.redshift = data["redshift"]
-            result.distance = distance
-            result.confidence = data["confidence"]
-            result.status = "completed"
-            result.save()
+    def perform_update(self, serializer):
+        self._require_manage(serializer.instance.project)
+        serializer.save()
 
-        except Exception:
-            result.status = "failed"
-            result.save()
-
-        return Response(ProjectResultSerializer(result).data)
+    def perform_destroy(self, instance):
+        self._require_manage(instance.project)
+        instance.delete()

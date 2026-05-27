@@ -1,0 +1,51 @@
+# Только MinIO — для локальной разработки без полного стека:
+#   docker compose -f docker-compose.minio.yml up -d
+# Консоль: http://localhost:9001  API: http://localhost:9000
+
+services:
+  minio:
+    image: minio/minio:latest
+    container_name: orsa_minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+      MINIO_BROWSER_REDIRECT_URL: http://localhost:9001
+      MINIO_SERVER_URL: http://localhost:9000
+    volumes:
+      - minio_data:/data
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: orsa_minio_init
+    depends_on:
+      minio:
+        condition: service_started
+    restart: "no"
+    environment:
+      MC_HOST: http://minio:9000
+      MC_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MC_PASS: ${MINIO_SECRET_KEY:-minioadmin}
+      MC_BUCKET: ${MINIO_BUCKET:-orsa-media}
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        set -e
+        echo "Waiting for MinIO..."
+        for i in $$(seq 1 30); do
+          if mc alias set local "$$MC_HOST" "$$MC_USER" "$$MC_PASS" 2>/dev/null; then
+            break
+          fi
+          sleep 2
+        done
+        mc mb "local/$$MC_BUCKET" --ignore-existing
+        mc anonymous set download "local/$$MC_BUCKET"
+        echo "Bucket $$MC_BUCKET is ready."
+
+volumes:
+  minio_data:
